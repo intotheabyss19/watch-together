@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saath — watch together</title>
+<style>
+  :root {
+    --bg: #0d0d0f; --panel: #17171b; --line: #2a2a31; --text: #ececf1; --dim: #9a9aa6;
+    --accent: #f5b041; --ok: #4cd38a; --bad: #ff6b6b;
+    font-family: -apple-system, "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  input { font: inherit; color: inherit; }
+  .hidden { display: none !important; }
+
+  /* ---------- lobby ---------- */
+  #lobby { height: 100%; display: grid; place-items: center; }
+  .card { width: min(420px, 92vw); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 28px; }
+  .card h1 { margin: 0 0 4px; font-size: 30px; letter-spacing: -0.5px; }
+  .card h1 span { color: var(--accent); }
+  .card p { margin: 0 0 22px; color: var(--dim); font-size: 14px; line-height: 1.5; }
+  .card label { display: block; font-size: 12px; color: var(--dim); margin: 14px 0 6px; text-transform: uppercase; letter-spacing: .6px; }
+  .card input { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--line); background: #0f0f12; outline: none; }
+  .card input:focus { border-color: var(--accent); }
+  .row { display: flex; gap: 8px; }
+  .btn { padding: 11px 16px; border-radius: 10px; background: #26262d; border: 1px solid var(--line); white-space: nowrap; }
+  .btn:hover { background: #303038; }
+  .btn.primary { background: var(--accent); color: #1a1205; border-color: transparent; font-weight: 600; }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .or { text-align: center; color: var(--dim); font-size: 12px; margin: 18px 0 4px; }
+  #lobbyErr { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 12px; }
+
+  /* ---------- stage ---------- */
+  #stage { position: fixed; inset: 0; display: flex; background: #000; }
+  #screen { position: relative; flex: 1; overflow: hidden; }
+  #movie { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+  #movie::cue { font-size: 26px; background: rgba(0,0,0,.6); }
+  #stage.idle #screen { cursor: none; }
+
+  #picker { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; }
+  #picker .drop { border: 2px dashed #3a3a44; border-radius: 18px; padding: 40px 48px; max-width: 520px; }
+  #picker .drop.over { border-color: var(--accent); background: rgba(245,176,65,.06); }
+  #picker h2 { margin: 0 0 8px; font-size: 22px; }
+  #picker p { color: var(--dim); margin: 0 0 20px; font-size: 14px; line-height: 1.5; }
+
+  #topbar { position: absolute; top: 14px; left: 14px; display: flex; gap: 8px; align-items: center; z-index: 5; transition: opacity .3s; }
+  .chip { background: rgba(20,20,24,.82); backdrop-filter: blur(8px); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+  .dot.ok { background: var(--ok); } .dot.wait { background: var(--accent); } .dot.bad { background: var(--bad); }
+  .chip code { color: var(--accent); font-weight: 700; letter-spacing: 1.5px; font-size: 14px; }
+  .chip button { color: var(--dim); font-size: 12px; text-decoration: underline; }
+
+  #toasts { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; z-index: 6; pointer-events: none; }
+  .toast { background: rgba(20,20,24,.9); border: 1px solid var(--line); padding: 8px 14px; border-radius: 10px; font-size: 14px; max-width: 60vw; animation: fadein .2s; pointer-events: auto; }
+  .toast b { color: var(--accent); font-weight: 600; }
+  .toast button { color: var(--accent); text-decoration: underline; margin-left: 8px; }
+  @keyframes fadein { from { opacity: 0; transform: translateY(-6px); } }
+
+  /* controls */
+  #controls { position: absolute; left: 0; right: 0; bottom: 0; padding: 30px 16px 12px; background: linear-gradient(transparent, rgba(0,0,0,.85)); z-index: 5; transition: opacity .3s; }
+  #stage.idle #controls, #stage.idle #topbar { opacity: 0; pointer-events: none; }
+  #seek { width: 100%; accent-color: var(--accent); height: 4px; cursor: pointer; margin: 0 0 8px; }
+  .bar { display: flex; align-items: center; gap: 6px; }
+  .ic { height: 36px; min-width: 36px; padding: 0 8px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; }
+  .ic:hover { background: rgba(255,255,255,.1); }
+  .ic svg { width: 20px; height: 20px; fill: currentColor; }
+  .ic.off { color: var(--bad); }
+  .ic.on { color: var(--accent); }
+  #time { font-variant-numeric: tabular-nums; font-size: 13px; color: #ddd; margin: 0 8px; }
+  .vol { display: flex; align-items: center; gap: 2px; font-size: 12px; color: var(--dim); }
+  .vol input { width: 80px; accent-color: #ddd; }
+  .spacer { flex: 1; }
+
+  /* cams */
+  #cams { position: absolute; right: 16px; bottom: 90px; z-index: 7; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; user-select: none; }
+  #cams .grip { cursor: grab; background: rgba(20,20,24,.85); border: 1px solid var(--line); border-radius: 8px; padding: 2px 4px; display: flex; gap: 2px; font-size: 12px; opacity: 0; transition: opacity .2s; }
+  #cams:hover .grip { opacity: 1; }
+  #cams .grip button { padding: 3px 7px; border-radius: 6px; color: var(--dim); }
+  #cams .grip button:hover { background: rgba(255,255,255,.1); color: var(--text); }
+  #cams .grip span { padding: 3px 6px; color: var(--dim); cursor: grab; }
+  .cam { position: relative; border-radius: 12px; overflow: hidden; background: #1c1c22; border: 1px solid #33333c; box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+  .cam video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cam .label { position: absolute; left: 8px; bottom: 6px; font-size: 12px; background: rgba(0,0,0,.55); padding: 2px 7px; border-radius: 6px; }
+  .cam .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); font-size: 12px; text-align: center; padding: 8px; }
+  #localCam video { transform: scaleX(-1); }
+  #cams[data-size="s"] #remoteCam { width: 200px; height: 112px; } #cams[data-size="s"] #localCam { width: 110px; height: 62px; }
+  #cams[data-size="m"] #remoteCam { width: 320px; height: 180px; } #cams[data-size="m"] #localCam { width: 150px; height: 84px; }
+  #cams[data-size="l"] #remoteCam { width: 480px; height: 270px; } #cams[data-size="l"] #localCam { width: 190px; height: 107px; }
+  #cams.dragging .grip { cursor: grabbing; }
+
+  /* chat */
+  #chat { width: 300px; background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+  #chat header { padding: 14px 16px; border-bottom: 1px solid var(--line); font-weight: 600; display: flex; justify-content: space-between; }
+  #msgs { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+  .msg { max-width: 85%; padding: 7px 11px; border-radius: 12px; background: #24242b; line-height: 1.4; word-wrap: break-word; }
+  .msg.me { align-self: flex-end; background: #3a2f17; }
+  .msg .who { font-size: 11px; color: var(--dim); margin-bottom: 2px; }
+  .sys { align-self: center; color: var(--dim); font-size: 12px; }
+  #chatForm { padding: 10px; border-top: 1px solid var(--line); display: flex; gap: 6px; }
+  #chatInput { flex: 1; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: #0f0f12; outline: none; }
+</style>
+</head>
+<body>
+
+<!-- ============ LOBBY ============ -->
+<section id="lobby">
+  <div class="card">
+    <h1>Saath<span>.</span></h1>
+    <p>Watch your own copy of a video in perfect sync with a friend, with a video call on top. The video never leaves your computer — only play/pause/seek and your call go over the internet.</p>
+    <label for="nameInput">Your name</label>
+    <input id="nameInput" maxlength="24" placeholder="e.g. Yash" autocomplete="off">
+    <div style="margin-top:18px"><button class="btn primary" id="createBtn" style="width:100%">Start a room</button></div>
+    <div class="or">or join your friend's room</div>
+    <div class="row">
+      <input id="codeInput" maxlength="6" placeholder="Room code" autocomplete="off" style="text-transform:uppercase;letter-spacing:2px">
+      <button class="btn" id="joinBtn">Join</button>
+    </div>
+    <div id="lobbyErr"></div>
+  </div>
+</section>
+
+<!-- ============ STAGE ============ -->
+<section id="stage" class="hidden">
+  <div id="screen">
+    <video id="movie" playsinline></video>
+
+    <div id="picker">
+      <div class="drop" id="drop">
+        <h2>Pick your copy of the episode</h2>
+        <p>Choose the same file your friend has. You can also select its <b>.srt</b> subtitle file in the same go.<br>Nothing is uploaded — it plays from your disk.</p>
+        <button class="btn primary" id="pickBtn">Choose file…</button>
+      </div>
+    </div>
+
+    <div id="topbar">
+      <div class="chip"><span class="dot wait" id="connDot"></span><span id="connText">Starting…</span></div>
+      <div class="chip hidden" id="codeChip">Room <code id="roomCode"></code><button id="copyBtn">copy invite</button></div>
+      <div class="chip hidden" id="fileChip"></div>
+    </div>
+
+    <div id="toasts"></div>
+
+    <div id="cams" data-size="m">
+      <div class="grip" id="grip">
+        <span title="Drag to move">⠿ move</span>
+        <button data-size="s">S</button><button data-size="m">M</button><button data-size="l">L</button>
+        <button id="hideCamsBtn" title="Hide cams">hide</button>
+      </div>
+      <div class="cam" id="remoteCam"><video id="remoteVideo" autoplay playsinline></video><div class="empty" id="remoteEmpty">Waiting for friend…</div><div class="label" id="remoteLabel">Friend</div></div>
+      <div class="cam" id="localCam"><video id="localVideo" autoplay playsinline muted></video><div class="empty hidden" id="localEmpty">Camera off</div><div class="label">You</div></div>
+    </div>
+
+    <div id="controls">
+      <input type="range" id="seek" min="0" max="1000" value="0" step="1">
+      <div class="bar">
+        <button class="ic" id="playBtn" title="Play/pause (Space)"><svg viewBox="0 0 24 24"><path id="playIcon" d="M8 5v14l11-7z"/></svg></button>
+        <button class="ic" id="backBtn" title="Back 10s (←)">−10</button>
+        <button class="ic" id="fwdBtn" title="Forward 10s (→)">+10</button>
+        <span id="time">0:00 / 0:00</span>
+        <div class="vol" title="Movie volume"><span>🎬</span><input type="range" id="movieVol" min="0" max="1" step="0.05" value="1"></div>
+        <div class="vol" title="Friend's voice volume"><span>🗣</span><input type="range" id="voiceVol" min="0" max="1" step="0.05" value="1"></div>
+        <div class="spacer"></div>
+        <button class="ic" id="micBtn" title="Mute mic">Mic</button>
+        <button class="ic" id="camBtn" title="Camera on/off">Cam</button>
+        <button class="ic" id="showCamsBtn" title="Show cams">Cams</button>
+        <button class="ic" id="subBtn" title="Subtitles (load .srt / toggle)">CC</button>
+        <button class="ic" id="fileBtn" title="Open another file">Open</button>
+        <button class="ic" id="chatBtn" title="Chat (C)">Chat</button>
+        <button class="ic" id="fsBtn" title="Fullscreen (F)"><svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg></button>
+      </div>
+    </div>
+  </div>
+
+  <aside id="chat" class="hidden">
+    <header><span>Chat</span><button id="closeChat" title="Close">✕</button></header>
+    <div id="msgs"></div>
+    <form id="chatForm"><input id="chatInput" placeholder="Say something…" autocomplete="off"><button class="btn" type="submit">Send</button></form>
+  </aside>
+</section>
+
+<input type="file" id="fileInput" class="hidden" multiple accept="video/*,.mkv,.mp4,.webm,.mov,.m4v,.srt,.vtt">
+<input type="file" id="subInput" class="hidden" accept=".srt,.vtt">
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script>
+if (!window.Peer) document.write('<script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"><\/script>');
+</script>
+<script>
+"use strict";
+/* =========================================================================
+   Saath — synced local-file watch party with a WebRTC video call.
+   Each person plays their OWN file. Only control messages + the call travel.
+   Signaling: PeerJS public cloud server. TURN: PeerJS defaults (or set ICE).
+   ========================================================================= */
+
+// Optional: your own TURN servers, e.g. [{urls:'stun:stun.l.google.com:19302'},{urls:'turn:…',username:'…',credential:'…'}]
+const ICE = null;
+const PREFIX = 'saath-v1-';
+const CAM_BITRATE = 600_000;   // bps cap for outgoing webcam video
+const HB_MS = 1000;            // host heartbeat interval
+const DUR_TOLERANCE = 5;       // seconds: files count as "the same" if durations within this
+
+const $ = s => document.querySelector(s);
+const movie = $('#movie');
+const S = {
+  name: '', isHost: false, code: '', peer: null, conn: null, call: null,
+  localStream: null, remoteName: 'Friend',
+  hasFile: false, file: null,          // my file info {name,duration}
+  remoteFile: null,                   // friend's file info
+  forceSync: false,                   // user chose "sync anyway" despite mismatch
+  epoch: 0,                           // logical clock for control actions
+  rtt: 0.1, pending: null, lastHb: 0, timers: [],
+  micOn: true, camOn: true,
+};
+
+/* ---------------- helpers ---------------- */
+const fmt = t => {
+  if (!isFinite(t)) t = 0;
+  t = Math.max(0, Math.floor(t));
+  const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+};
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const shortName = n => {
+  if (!n) return '';
+  const ep = n.match(/S\d{1,2}\.?E\d{1,3}/i);
+  return ep ? ep[0].toUpperCase().replace('.', '') : (n.length > 28 ? n.slice(0, 26) + '…' : n);
+};
+function toast(html, ms = 3500) {
+  const el = document.createElement('div');
+  el.className = 'toast'; el.innerHTML = html;
+  $('#toasts').appendChild(el);
+  if (ms) setTimeout(() => el.remove(), ms);
+  return el;
+}
+function setConn(kind, text) { $('#connDot').className = 'dot ' + kind; $('#connText').textContent = text; }
+function send(msg) { if (S.conn && S.conn.open) { try { S.conn.send(msg); } catch (e) { console.warn(e); } } }
+function genCode() {
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let c = ''; const r = crypto.getRandomValues(new Uint8Array(6));
+  for (const x of r) c += A[x % A.length];
+  return c;
+}
+function peerOpts() { const o = { debug: 1 }; if (ICE) o.config = { iceServers: ICE }; return o; }
+
+/* ---------------- lobby ---------------- */
+$('#nameInput').value = localStorage.getItem('saath-name') || '';
+const hashCode = location.hash.replace('#', '').toUpperCase();
+if (/^[A-Z0-9]{6}$/.test(hashCode)) $('#codeInput').value = hashCode;
+
+function readName() {
+  const n = $('#nameInput').value.trim();
+  if (!n) { $('#lobbyErr').textContent = 'Enter your name first.'; $('#nameInput').focus(); return null; }
+  localStorage.setItem('saath-name', n); return n;
+}
+$('#createBtn').onclick = () => { const n = readName(); if (n) enterStage(n, true, genCode()); };
+$('#joinBtn').onclick = () => {
+  const n = readName(); if (!n) return;
+  const c = $('#codeInput').value.trim().toUpperCase();
+  if (!/^[A-Z0-9]{6}$/.test(c)) { $('#lobbyErr').textContent = 'Room codes are 6 letters/numbers.'; return; }
+  enterStage(n, false, c);
+};
+$('#codeInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('#joinBtn').click(); });
+
+async function enterStage(name, isHost, code) {
+  if (!window.Peer) { $('#lobbyErr').textContent = 'Could not load PeerJS — check your internet and reload.'; return; }
+  Object.assign(S, { name, isHost, code });
+  $('#lobby').classList.add('hidden'); $('#stage').classList.remove('hidden');
+  if (isHost) { $('#roomCode').textContent = code; $('#codeChip').classList.remove('hidden'); history.replaceState(null, '', '#' + code); }
+  await startMedia();
+  isHost ? startHost() : startGuest();
+}
+
+/* ---------------- media (camera/mic) ---------------- */
+async function startMedia() {
+  try {
+    S.localStream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 30 } },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+  } catch (e) {
+    console.warn('getUserMedia failed', e);
+    toast('Camera/mic not available — your friend won\'t see or hear you. (' + esc(e.name) + ')', 7000);
+    S.localStream = dummyStream(); S.camOn = false; S.micOn = false;
+    $('#localEmpty').classList.remove('hidden'); $('#localEmpty').textContent = 'No camera';
+  }
+  $('#localVideo').srcObject = S.localStream;
+  refreshMediaButtons();
+}
+function dummyStream() {
+  const c = Object.assign(document.createElement('canvas'), { width: 160, height: 90 });
+  c.getContext('2d').fillRect(0, 0, 160, 90);
+  const v = c.captureStream(1);
+  const ac = new AudioContext(), dst = ac.createMediaStreamDestination();
+  return new MediaStream([...v.getVideoTracks(), ...dst.stream.getAudioTracks()]);
+}
+function refreshMediaButtons() {
+  $('#micBtn').classList.toggle('off', !S.micOn); $('#micBtn').textContent = S.micOn ? 'Mic' : 'Mic off';
+  $('#camBtn').classList.toggle('off', !S.camOn); $('#camBtn').textContent = S.camOn ? 'Cam' : 'Cam off';
+}
+$('#micBtn').onclick = () => {
+  S.micOn = !S.micOn; S.localStream.getAudioTracks().forEach(t => t.enabled = S.micOn); refreshMediaButtons();
+};
+$('#camBtn').onclick = () => {
+  S.camOn = !S.camOn; S.localStream.getVideoTracks().forEach(t => t.enabled = S.camOn);
+  $('#localEmpty').classList.toggle('hidden', S.camOn); refreshMediaButtons();
+  send({ t: 'cam', on: S.camOn });
+};
+
+/* ---------------- connection: host ---------------- */
+function startHost() {
+  setConn('wait', 'Connecting to server…');
+  const peer = S.peer = new Peer(PREFIX + S.code, peerOpts());
+  peer.on('open', () => { setConn('wait', 'Waiting for your friend — share the room code'); });
+  peer.on('connection', c => setupConn(c)); // a newer connection replaces a stale one (e.g. friend reloaded)
+  peer.on('call', call => { if (S.call) S.call.close(); call.answer(S.localStream); setupCall(call); });
+  peer.on('disconnected', () => { setConn('bad', 'Lost server — reconnecting…'); setTimeout(() => !peer.destroyed && peer.reconnect(), 2000); });
+  peer.on('error', e => {
+    console.warn('peer error', e.type, e);
+    if (e.type === 'unavailable-id') { // code collision: pick another
+      peer.destroy(); S.code = genCode(); $('#roomCode').textContent = S.code; history.replaceState(null, '', '#' + S.code); startHost();
+    } else if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error') {
+      setConn('bad', 'Server unreachable — retrying…');
+    }
+  });
+}
+
+/* ---------------- connection: guest ---------------- */
+function startGuest() {
+  setConn('wait', 'Connecting…');
+  const peer = S.peer = new Peer(undefined, peerOpts());
+  peer.on('open', () => connectToHost());
+  peer.on('call', call => { if (S.call) S.call.close(); call.answer(S.localStream); setupCall(call); });
+  peer.on('disconnected', () => { setTimeout(() => !peer.destroyed && peer.reconnect(), 2000); });
+  peer.on('error', e => {
+    console.warn('peer error', e.type, e);
+    if (e.type === 'peer-unavailable') {
+      setConn('bad', `Room ${S.code} not found — retrying (is your friend's page open?)`);
+      clearTimeout(S.retryT); S.retryT = setTimeout(connectToHost, 4000);
+    } else if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error') {
+      setConn('bad', 'Server unreachable — retrying…');
+    }
+  });
+}
+function connectToHost() {
+  if (S.conn && S.conn.open) return;
+  if (!S.peer || S.peer.destroyed || S.peer.disconnected) return;
+  setConn('wait', `Joining room ${S.code}…`);
+  setupConn(S.peer.connect(PREFIX + S.code, { reliable: true }));
+}
+
+/* ---------------- data channel ---------------- */
+function setupConn(c) {
+  c.on('open', () => {
+    const old = S.conn; S.conn = c;
+    if (old && old !== c) { try { old.close(); } catch (e) {} }
+    send({ t: 'hello', name: S.name, file: S.file, cam: S.camOn });
+    if (!S.isHost) { // guest places the call
+      if (S.call) S.call.close();
+      setupCall(S.peer.call(c.peer, S.localStream));
+    }
+    startLoops();
+  });
+  c.on('data', onMsg);
+  c.on('close', () => onDrop(c));
+  c.on('error', e => { console.warn('conn error', e); onDrop(c); });
+}
+function onDrop(c) {
+  if (S.conn !== c) return;
+  S.conn = null; stopLoops();
+  setConn('bad', `${S.remoteName} disconnected` + (S.isHost ? ' — waiting for them to rejoin' : ' — reconnecting…'));
+  sysMsg(`${S.remoteName} disconnected`);
+  $('#remoteEmpty').classList.remove('hidden'); $('#remoteEmpty').textContent = 'Disconnected';
+  movie.playbackRate = 1;
+  if (!S.isHost) { clearTimeout(S.retryT); S.retryT = setTimeout(connectToHost, 2000); }
+}
+function setupCall(call) {
+  S.call = call;
+  call.on('stream', rs => {
+    const v = $('#remoteVideo'); v.srcObject = rs; v.volume = +$('#voiceVol').value; v.play().catch(() => {});
+    $('#remoteEmpty').classList.add('hidden');
+    capBitrate(call.peerConnection);
+  });
+  call.on('close', () => { if (S.call === call) { $('#remoteEmpty').classList.remove('hidden'); } });
+  call.on('error', e => console.warn('call error', e));
+}
+async function capBitrate(pc) {
+  if (!pc) return;
+  for (const s of pc.getSenders()) {
+    if (s.track && s.track.kind === 'video') {
+      try { const p = s.getParameters(); if (!p.encodings || !p.encodings.length) p.encodings = [{}]; p.encodings[0].maxBitrate = CAM_BITRATE; await s.setParameters(p); } catch (e) { console.warn('bitrate cap failed', e); }
+    }
+  }
+}
+
+/* ---------------- loops: ping + heartbeat ---------------- */
+function startLoops() {
+  stopLoops();
+  S.timers.push(setInterval(() => send({ t: 'ping', ts: performance.now() }), 2000));
+  if (S.isHost) S.timers.push(setInterval(() => { if (S.hasFile && filesMatch()) send({ t: 'hb', ...snapshot() }); }, HB_MS));
+  send({ t: 'ping', ts: performance.now() });
+}
+function stopLoops() { S.timers.forEach(clearInterval); S.timers = []; }
+
+/* ---------------- sync logic ---------------- */
+// State is a snapshot of my player. epoch orders user actions; ties go to the host.
+function snapshot() { return { playing: !movie.paused, time: movie.currentTime, epoch: S.epoch, host: S.isHost }; }
+function newer(m) { return m.epoch > S.epoch || (m.epoch === S.epoch && m.host); }
+function filesMatch() {
+  if (!S.file || !S.remoteFile) return false;
+  return S.forceSync || Math.abs(S.file.duration - S.remoteFile.duration) <= DUR_TOLERANCE;
+}
+function localAction(what) {     // called on MY user actions only
+  S.epoch++;
+  send({ t: 'state', what, by: S.name, ...snapshot() });
+}
+function applyState(m) {
+  if (!S.hasFile) { S.pending = m; return; }
+  if (!filesMatch()) return;
+  const target = m.time + (m.playing ? S.rtt / 2 : 0);
+  if (Math.abs(movie.currentTime - target) > (m.playing ? 0.3 : 0.04)) movie.currentTime = target; // paused: land on the same frame
+  movie.playbackRate = 1;
+  if (m.playing && movie.paused) movie.play().catch(() => autoplayHelp());
+  if (!m.playing && !movie.paused) movie.pause();
+}
+function onHeartbeat(m) {          // guest only: gentle drift correction
+  if (!S.hasFile || !filesMatch()) return;
+  if (m.epoch < S.epoch) { send({ t: 'state', what: 'sync', ...snapshot() }); return; } // I acted more recently: tell host
+  S.epoch = m.epoch;
+  if (m.playing !== !movie.paused) { applyState(m); return; }
+  const target = m.time + (m.playing ? S.rtt / 2 : 0);
+  const d = movie.currentTime - target; // + means I'm ahead
+  if (!m.playing) { if (Math.abs(d) > 0.04) movie.currentTime = target; movie.playbackRate = 1; return; }
+  const a = Math.abs(d);
+  if (a > 1.0) { movie.currentTime = target; movie.playbackRate = 1; }      // big jump: just seek
+  else if (a > 0.25) movie.playbackRate = d > 0 ? 0.9 : 1.1;               // catch up quickly, pitch preserved
+  else if (a > 0.08) movie.playbackRate = d > 0 ? 0.96 : 1.04;
+  else movie.playbackRate = 1;
+}
+let autoplayToast = null;
+function autoplayHelp() {
+  if (autoplayToast) return;
+  autoplayToast = toast('Your browser blocked autoplay. <button id="apBtn">Click to resume</button>', 0);
+  $('#apBtn').onclick = () => { movie.play(); autoplayToast.remove(); autoplayToast = null; };
+}
+
+function onMsg(m) {
+  if (!m || typeof m !== 'object') return;
+  switch (m.t) {
+    case 'hello':
+      S.remoteName = String(m.name || 'Friend').slice(0, 24);
+      $('#remoteLabel').textContent = S.remoteName;
+      setConn('ok', `Watching with ${S.remoteName}`);
+      sysMsg(`${S.remoteName} joined`);
+      toast(`<b>${esc(S.remoteName)}</b> joined 🎉`);
+      if (m.cam === false) { $('#remoteEmpty').textContent = 'Camera off'; }
+      onRemoteFile(m.file, true);
+      if (!S.isHost && S.file && filesMatch()) send({ t: 'reqstate' });
+      break;
+    case 'file': onRemoteFile(m.file, false); break;
+    case 'reqstate':
+      if (S.hasFile && filesMatch()) send({ t: 'state', what: 'sync', ...snapshot() });
+      break;
+    case 'state': {
+      if (!newer(m) && m.what !== 'sync') return;
+      if (m.what === 'sync' && m.epoch < S.epoch) { if (S.hasFile && filesMatch()) send({ t: 'state', what: 'sync', ...snapshot() }); return; }
+      S.epoch = Math.max(S.epoch, m.epoch);
+      applyState(m);
+      if (m.what === 'play') toast(`<b>${esc(m.by)}</b> pressed play`, 1800);
+      else if (m.what === 'pause') toast(`<b>${esc(m.by)}</b> paused at ${fmt(m.time)}`, 2500);
+      else if (m.what === 'seek') toast(`<b>${esc(m.by)}</b> jumped to ${fmt(m.time)}`, 2000);
+      break;
+    }
+    case 'hb': if (!S.isHost) onHeartbeat(m); break;
+    case 'ping': send({ t: 'pong', ts: m.ts }); break;
+    case 'pong': {
+      const r = (performance.now() - m.ts) / 1000;
+      if (r >= 0 && r < 10) S.rtt = S.rtt * 0.7 + r * 0.3;
+      if (S.conn) setConn('ok', `Watching with ${S.remoteName} · ${Math.round(S.rtt * 1000)} ms`);
+      break;
+    }
+    case 'chat': addMsg(S.remoteName, String(m.text || '').slice(0, 1000), false); break;
+    case 'cam':
+      $('#remoteEmpty').textContent = 'Camera off';
+      $('#remoteEmpty').classList.toggle('hidden', !!m.on);
+      break;
+  }
+}
+function onRemoteFile(f, quiet) {
+  S.remoteFile = f && typeof f.duration === 'number' ? { name: String(f.name || ''), duration: f.duration } : null;
+  S.forceSync = false;
+  updateFileChip();
+  if (!S.remoteFile) return;
+  if (S.file && !filesMatch()) {
+    const t = toast(`<b>${esc(S.remoteName)}</b> opened <b>${esc(shortName(S.remoteFile.name))}</b> (${fmt(S.remoteFile.duration)}) — yours is ${fmt(S.file.duration)}. Sync is paused. <button>Sync anyway</button>`, 12000);
+    t.querySelector('button').onclick = () => { S.forceSync = true; t.remove(); updateFileChip(); send({ t: 'reqstate' }); };
+  } else if (!S.file && !quiet) {
+    toast(`<b>${esc(S.remoteName)}</b> opened <b>${esc(shortName(S.remoteFile.name))}</b> — open yours too`, 5000);
+  }
+  // If both have the same file now, the one who loaded later asks the other for position.
+  if (S.file && filesMatch() && !quiet) send({ t: 'state', what: 'sync', ...snapshot() });
+}
+function updateFileChip() {
+  const chip = $('#fileChip');
+  if (!S.file && !S.remoteFile) { chip.classList.add('hidden'); return; }
+  chip.classList.remove('hidden');
+  const mine = S.file ? shortName(S.file.name) : '—';
+  const theirs = S.remoteFile ? shortName(S.remoteFile.name) : '—';
+  const ok = filesMatch();
+  chip.innerHTML = `<span class="dot ${ok ? 'ok' : (S.file && S.remoteFile ? 'bad' : 'wait')}"></span>You: ${esc(mine)} · ${esc(S.remoteName)}: ${esc(theirs)}${ok ? ' · in sync' : ''}`;
+}
+
+/* ---------------- file loading ---------------- */
+$('#pickBtn').onclick = () => $('#fileInput').click();
+$('#fileBtn').onclick = () => $('#fileInput').click();
+$('#fileInput').onchange = e => { handleFiles([...e.target.files]); e.target.value = ''; };
+const drop = $('#drop');
+['dragenter', 'dragover'].forEach(ev => $('#screen').addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => $('#screen').addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+$('#screen').addEventListener('drop', e => handleFiles([...e.dataTransfer.files]));
+
+let movieURL = null;
+function handleFiles(files) {
+  const sub = files.find(f => /\.(srt|vtt)$/i.test(f.name));
+  const vid = files.find(f => !/\.(srt|vtt)$/i.test(f.name));
+  if (vid) loadVideo(vid, sub);
+  else if (sub) loadSubs(sub);
+}
+function loadVideo(f, sub) {
+  if (movieURL) URL.revokeObjectURL(movieURL);
+  movieURL = URL.createObjectURL(f);
+  S.hasFile = false; movie.pause();
+  [...movie.querySelectorAll('track')].forEach(t => t.remove());
+  movie.src = movieURL;
+  movie.onloadedmetadata = () => {
+    S.hasFile = true;
+    S.file = { name: f.name, duration: movie.duration };
+    $('#picker').classList.add('hidden');
+    updateFileChip(); updateTime();
+    send({ t: 'file', file: S.file });
+    if (S.pending && filesMatch()) { applyState(S.pending); }
+    S.pending = null;
+    if (S.remoteFile && !filesMatch()) onRemoteFile(S.remoteFile, false); // shows mismatch warning
+    else send({ t: 'reqstate' });
+    if (sub) loadSubs(sub);
+    else toast('Tip: press <b>CC</b> to load the episode\'s .srt subtitles', 4000);
+  };
+  movie.onerror = () => toast('This file can\'t be played in the browser (codec not supported). Try Chrome, or convert to MP4.', 9000);
+  // detect "video plays but no audio" (e.g. AC3/DTS audio in Chrome)
+  setTimeout(() => {
+    if (S.hasFile && !movie.paused && movie.webkitAudioDecodedByteCount === 0 && movie.mozHasAudio !== true)
+      toast('No audio decoded — this file\'s audio codec may not be supported by the browser.', 8000);
+  }, 6000);
+}
+function loadSubs(f) {
+  const r = new FileReader();
+  r.onload = () => {
+    let txt = String(r.result).replace(/^\uFEFF/, '').replace(/\r/g, '');
+    if (!/^WEBVTT/.test(txt)) txt = 'WEBVTT\n\n' + txt.replace(/(\d\d:\d\d:\d\d),(\d\d\d)/g, '$1.$2');
+    [...movie.querySelectorAll('track')].forEach(t => t.remove());
+    const tr = document.createElement('track');
+    tr.kind = 'subtitles'; tr.label = 'Subtitles'; tr.srclang = 'en'; tr.default = true;
+    tr.src = URL.createObjectURL(new Blob([txt], { type: 'text/vtt' }));
+    movie.appendChild(tr);
+    setTimeout(() => { if (movie.textTracks[0]) movie.textTracks[0].mode = 'showing'; refreshSubBtn(); }, 50);
+    toast('Subtitles loaded: ' + esc(f.name), 2500);
+  };
+  r.readAsText(f);
+}
+function refreshSubBtn() {
+  const t = movie.textTracks[0];
+  $('#subBtn').classList.toggle('on', !!t && t.mode === 'showing');
+}
+$('#subBtn').onclick = () => {
+  const t = movie.textTracks[0];
+  if (!t) { $('#subInput').click(); return; }
+  t.mode = t.mode === 'showing' ? 'hidden' : 'showing'; refreshSubBtn();
+};
+$('#subBtn').oncontextmenu = e => { e.preventDefault(); $('#subInput').click(); };
+$('#subInput').onchange = e => { if (e.target.files[0]) loadSubs(e.target.files[0]); e.target.value = ''; };
+
+/* ---------------- player controls (user actions → broadcast) ---------------- */
+function userPlayPause() {
+  if (!S.hasFile) return;
+  if (movie.paused) { movie.play().then(() => localAction('play')).catch(() => {}); }
+  else { movie.pause(); movie.playbackRate = 1; localAction('pause'); }
+}
+function userSeek(t) {
+  if (!S.hasFile) return;
+  movie.currentTime = Math.max(0, Math.min(movie.duration - 0.1, t));
+  movie.playbackRate = 1;
+  localAction('seek');
+}
+$('#playBtn').onclick = userPlayPause;
+movie.addEventListener('click', userPlayPause);
+movie.addEventListener('dblclick', toggleFs);
+$('#backBtn').onclick = () => userSeek(movie.currentTime - 10);
+$('#fwdBtn').onclick = () => userSeek(movie.currentTime + 10);
+const seek = $('#seek');
+let seeking = false;
+seek.addEventListener('input', () => { seeking = true; $('#time').textContent = fmt(seek.value / 1000 * movie.duration) + ' / ' + fmt(movie.duration); });
+seek.addEventListener('change', () => { seeking = false; userSeek(seek.value / 1000 * movie.duration); });
+function updateTime() {
+  if (!seeking) {
+    seek.value = movie.duration ? movie.currentTime / movie.duration * 1000 : 0;
+    $('#time').textContent = fmt(movie.currentTime) + ' / ' + fmt(movie.duration);
+  }
+}
+movie.addEventListener('timeupdate', updateTime);
+movie.addEventListener('play', () => $('#playIcon').setAttribute('d', 'M6 19h4V5H6v14zm8-14v14h4V5h-4z'));
+movie.addEventListener('pause', () => $('#playIcon').setAttribute('d', 'M8 5v14l11-7z'));
+movie.addEventListener('ended', () => { movie.playbackRate = 1; });
+$('#movieVol').oninput = e => { movie.volume = +e.target.value; };
+$('#voiceVol').oninput = e => { $('#remoteVideo').volume = +e.target.value; };
+
+function toggleFs() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else $('#stage').requestFullscreen().catch(() => {});
+}
+$('#fsBtn').onclick = toggleFs;
+
+document.addEventListener('keydown', e => {
+  if ($('#stage').classList.contains('hidden')) return;
+  if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.code === 'Space' || e.key === 'k') { e.preventDefault(); userPlayPause(); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); userSeek(movie.currentTime - 10); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); userSeek(movie.currentTime + 10); }
+  else if (e.key === 'f') toggleFs();
+  else if (e.key === 'c') toggleChat();
+  else if (e.key === 'm') { movie.muted = !movie.muted; toast(movie.muted ? 'Movie muted' : 'Movie unmuted', 1200); }
+});
+
+// auto-hide controls while playing
+let idleT;
+function wake() {
+  $('#stage').classList.remove('idle'); clearTimeout(idleT);
+  idleT = setTimeout(() => { if (!movie.paused) $('#stage').classList.add('idle'); }, 2500);
+}
+['mousemove', 'mousedown', 'keydown'].forEach(ev => document.addEventListener(ev, wake));
+movie.addEventListener('pause', wake); movie.addEventListener('play', wake);
+
+$('#copyBtn').onclick = () => {
+  const base = location.protocol.startsWith('http') ? location.href.split('#')[0] + '#' + S.code : null;
+  const text = base ? `Join me on Saath: ${base}  (room code ${S.code})` : S.code;
+  navigator.clipboard.writeText(text).then(() => toast(base ? 'Invite link copied' : 'Room code copied'), () => toast('Room code: <b>' + S.code + '</b>'));
+};
+
+/* ---------------- cams: drag + size ---------------- */
+const cams = $('#cams');
+$('#grip').querySelectorAll('[data-size]').forEach(b => b.onclick = () => cams.dataset.size = b.dataset.size);
+$('#hideCamsBtn').onclick = () => cams.classList.add('hidden');
+$('#showCamsBtn').onclick = () => { cams.classList.toggle('hidden'); };
+(() => {
+  let sx, sy, ox, oy, drag = false;
+  $('#grip span').addEventListener('pointerdown', e => {
+    drag = true; cams.classList.add('dragging');
+    const r = cams.getBoundingClientRect(), pr = $('#screen').getBoundingClientRect();
+    sx = e.clientX; sy = e.clientY; ox = pr.right - r.right; oy = pr.bottom - r.bottom;
+    e.target.setPointerCapture(e.pointerId);
+  });
+  $('#grip span').addEventListener('pointermove', e => {
+    if (!drag) return;
+    const pr = $('#screen').getBoundingClientRect(), r = cams.getBoundingClientRect();
+    const right = Math.max(0, Math.min(pr.width - r.width, ox - (e.clientX - sx)));
+    const bottom = Math.max(0, Math.min(pr.height - r.height, oy - (e.clientY - sy)));
+    cams.style.right = right + 'px'; cams.style.bottom = bottom + 'px';
+  });
+  $('#grip span').addEventListener('pointerup', () => { drag = false; cams.classList.remove('dragging'); });
+})();
+
+/* ---------------- chat ---------------- */
+function toggleChat() { $('#chat').classList.toggle('hidden'); if (!$('#chat').classList.contains('hidden')) $('#chatInput').focus(); }
+$('#chatBtn').onclick = toggleChat;
+$('#closeChat').onclick = toggleChat;
+$('#chatForm').onsubmit = e => {
+  e.preventDefault();
+  const v = $('#chatInput').value.trim(); if (!v) return;
+  send({ t: 'chat', text: v }); addMsg(S.name, v, true); $('#chatInput').value = '';
+};
+$('#chatInput').addEventListener('keydown', e => { if (e.key === 'Escape') { $('#chatInput').blur(); toggleChat(); } });
+function addMsg(who, text, me) {
+  const el = document.createElement('div');
+  el.className = 'msg' + (me ? ' me' : '');
+  el.innerHTML = (me ? '' : `<div class="who">${esc(who)}</div>`) + esc(text);
+  $('#msgs').appendChild(el); $('#msgs').scrollTop = 1e9;
+  if (!me && $('#chat').classList.contains('hidden')) toast(`<b>${esc(who)}:</b> ${esc(text)}`, 5000);
+}
+function sysMsg(text) {
+  const el = document.createElement('div'); el.className = 'sys'; el.textContent = text;
+  $('#msgs').appendChild(el); $('#msgs').scrollTop = 1e9;
+}
+
+document.addEventListener('click', e => { const b = e.target.closest('button'); if (b && b.type !== 'submit') b.blur(); });
+window.addEventListener('beforeunload', () => { try { S.peer && S.peer.destroy(); } catch (e) {} });
+window.__saath = S; // for debugging in the console
+</script>
+</body>
+</html>
