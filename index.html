@@ -15,6 +15,9 @@
   button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
   input { font: inherit; color: inherit; }
   .hidden { display: none !important; }
+  .vh { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
+  label.btn, label.ic { cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+  #browserWarn { background: #3a1d1d; border: 1px solid #6b2b2b; color: #ffd0d0; border-radius: 10px; padding: 10px 12px; font-size: 13px; margin-bottom: 14px; line-height: 1.45; }
 
   /* ---------- lobby ---------- */
   #lobby { height: 100%; display: grid; place-items: center; }
@@ -110,8 +113,9 @@
   <div class="card">
     <h1>Saath<span>.</span></h1>
     <p>Watch your own copy of a video in perfect sync with a friend, with a video call on top. The video never leaves your computer — only play/pause/seek and your call go over the internet.</p>
+    <div id="browserWarn" class="hidden">This browser can't play .mkv files. Please open this page in <b>Google Chrome</b>.</div>
     <label for="nameInput">Your name</label>
-    <input id="nameInput" maxlength="24" placeholder="e.g. Yash" autocomplete="off">
+    <input id="nameInput" maxlength="24" placeholder="Your name" autocomplete="off">
     <div style="margin-top:18px"><button class="btn primary" id="createBtn" style="width:100%">Start a room</button></div>
     <div class="or">or join your friend's room</div>
     <div class="row">
@@ -131,7 +135,7 @@
       <div class="drop" id="drop">
         <h2>Pick your copy of the episode</h2>
         <p>Choose the same file your friend has. You can also select its <b>.srt</b> subtitle file in the same go.<br>Nothing is uploaded — it plays from your disk.</p>
-        <button class="btn primary" id="pickBtn">Choose file…</button>
+        <label class="btn primary" id="pickBtn" for="fileInput">Choose file…</label>
       </div>
     </div>
 
@@ -167,7 +171,7 @@
         <button class="ic" id="camBtn" title="Camera on/off">Cam</button>
         <button class="ic" id="showCamsBtn" title="Show cams">Cams</button>
         <button class="ic" id="subBtn" title="Subtitles (load .srt / toggle)">CC</button>
-        <button class="ic" id="fileBtn" title="Open another file">Open</button>
+        <label class="ic" id="fileBtn" for="fileInput" title="Open another file">Open</label>
         <button class="ic" id="chatBtn" title="Chat (C)">Chat</button>
         <button class="ic" id="fsBtn" title="Fullscreen (F)"><svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg></button>
       </div>
@@ -181,8 +185,8 @@
   </aside>
 </section>
 
-<input type="file" id="fileInput" class="hidden" multiple accept="video/*,.mkv,.mp4,.webm,.mov,.m4v,.srt,.vtt">
-<input type="file" id="subInput" class="hidden" accept=".srt,.vtt">
+<input type="file" id="fileInput" class="vh" multiple tabindex="-1">
+<input type="file" id="subInput" class="vh" tabindex="-1">
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
 <script>
@@ -247,6 +251,10 @@ function genCode() {
 function peerOpts() { const o = { debug: 1 }; if (ICE) o.config = { iceServers: ICE }; return o; }
 
 /* ---------------- lobby ---------------- */
+{ const ua = navigator.userAgent;
+  const safari = /Safari\//.test(ua) && !/Chrome|Chromium|CriOS|Edg\//.test(ua);
+  const firefox = /Firefox\//.test(ua);
+  if (safari || firefox) $('#browserWarn').classList.remove('hidden'); }
 $('#nameInput').value = localStorage.getItem('saath-name') || '';
 const hashCode = location.hash.replace('#', '').toUpperCase();
 if (/^[A-Z0-9]{6}$/.test(hashCode)) $('#codeInput').value = hashCode;
@@ -514,8 +522,6 @@ function updateFileChip() {
 }
 
 /* ---------------- file loading ---------------- */
-$('#pickBtn').onclick = () => $('#fileInput').click();
-$('#fileBtn').onclick = () => $('#fileInput').click();
 $('#fileInput').onchange = e => { handleFiles([...e.target.files]); e.target.value = ''; };
 const drop = $('#drop');
 ['dragenter', 'dragover'].forEach(ev => $('#screen').addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
@@ -524,8 +530,10 @@ $('#screen').addEventListener('drop', e => handleFiles([...e.dataTransfer.files]
 
 let movieURL = null;
 function handleFiles(files) {
+  if (!files.length) return;
   const sub = files.find(f => /\.(srt|vtt)$/i.test(f.name));
   const vid = files.find(f => !/\.(srt|vtt)$/i.test(f.name));
+  if (vid && !/\.(mkv|mp4|m4v|webm|mov)$/i.test(vid.name)) toast('That doesn\'t look like a video file: ' + esc(vid.name) + ' — trying anyway', 5000);
   if (vid) loadVideo(vid, sub);
   else if (sub) loadSubs(sub);
 }
@@ -533,9 +541,13 @@ function loadVideo(f, sub) {
   if (movieURL) URL.revokeObjectURL(movieURL);
   movieURL = URL.createObjectURL(f);
   S.hasFile = false; movie.pause();
+  const opening = toast('Opening <b>' + esc(shortName(f.name)) + '</b>…', 0);
+  clearTimeout(S.loadT);
+  S.loadT = setTimeout(() => { if (!S.hasFile) { opening.remove(); toast('Couldn\'t read this file in the browser. Make sure you\'re using <b>Google Chrome</b>.', 10000); } }, 10000);
   [...movie.querySelectorAll('track')].forEach(t => t.remove());
   movie.src = movieURL;
   movie.onloadedmetadata = () => {
+    clearTimeout(S.loadT); opening.remove();
     S.hasFile = true;
     S.file = { name: f.name, duration: movie.duration };
     $('#picker').classList.add('hidden');
@@ -548,7 +560,7 @@ function loadVideo(f, sub) {
     if (sub) loadSubs(sub);
     else toast('Tip: press <b>CC</b> to load the episode\'s .srt subtitles', 4000);
   };
-  movie.onerror = () => toast('This file can\'t be played in the browser (codec not supported). Try Chrome, or convert to MP4.', 9000);
+  movie.onerror = () => { clearTimeout(S.loadT); opening.remove(); toast('This file can\'t be played here (error ' + (movie.error ? movie.error.code : '?') + '). Use <b>Google Chrome</b>.', 10000); };
   // detect "video plays but no audio" (e.g. AC3/DTS audio in Chrome)
   setTimeout(() => {
     if (S.hasFile && !movie.paused && movie.webkitAudioDecodedByteCount === 0 && movie.mozHasAudio !== true)
