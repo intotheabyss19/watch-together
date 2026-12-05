@@ -294,7 +294,7 @@ const S = {
   forceSync: false,                   // user chose "sync anyway" despite mismatch
   epoch: 0,                           // logical clock for control actions + episode switches
   rtt: 0.1, pending: null, timers: [],
-  micOn: true, camOn: true, ptt: false, headphones: store.get('headphones', false),
+  micOn: true, camOn: true, remoteCam: true, ptt: false, headphones: store.get('headphones', false),
   playlist: [], cur: -1,              // [{file, sub, key, name}]
   switching: false, autoPlayPending: false, upNext: null,
 };
@@ -372,6 +372,7 @@ async function enterStage(name, isHost, code) {
   restoreUi();
   await startMedia();
   isHost ? startHost() : startGuest();
+  setInterval(keeper, 2000);
 }
 
 /* ---------------- media (camera/mic) ---------------- */
@@ -434,17 +435,16 @@ $('#hpBtn').onclick = async () => {
 function startHost() {
   setConn('wait', 'Connecting to server…');
   const peer = S.peer = new Peer(PREFIX + S.code, peerOpts());
-  peer.on('open', () => { if (!S.conn) setConn('wait', 'Waiting for your friend — share the room code'); });
+  peer.on('open', () => { S.everOpen = true; if (!S.conn) setConn('wait', 'Waiting for your friend — share the room code'); });
   peer.on('connection', c => setupConn(c)); // a newer connection replaces a stale one (e.g. friend reloaded)
-  peer.on('call', call => { if (S.call) S.call.close(); call.answer(S.localStream, { sdpTransform: tuneSdp }); setupCall(call); });
-  peer.on('disconnected', () => { if (!S.conn) setConn('bad', 'Lost server — reconnecting…'); setTimeout(() => !peer.destroyed && peer.reconnect(), 2000); });
+  peer.on('call', answerCall);
+  peer.on('disconnected', () => { if (!S.conn) setConn('bad', 'Lost server — reconnecting…'); });
   peer.on('error', e => {
     console.warn('peer error', e.type, e);
-    if (e.type === 'unavailable-id') { // code collision: pick another
+    if (e.type === 'unavailable-id' && !S.everOpen) { // brand-new code collided: pick another
       peer.destroy(); S.code = genCode(); $('#roomCode').textContent = S.code; history.replaceState(null, '', '#' + S.code); startHost();
-    } else if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error') {
-      if (!S.conn) setConn('bad', 'Server unreachable — retrying…');
-    }
+    } // after a drop, 'unavailable-id' just means the server hasn't noticed we left yet; keeper() retries with the same code
+    else if (!S.conn && /network|server-error|socket-error|socket-closed|unavailable-id/.test(e.type)) setConn('bad', 'Server unreachable — retrying…');
   });
 }
 
@@ -452,39 +452,37 @@ function startHost() {
 function startGuest() {
   setConn('wait', 'Connecting…');
   const peer = S.peer = new Peer(undefined, peerOpts());
-  peer.on('open', () => connectToHost());
-  peer.on('call', call => { if (S.call) S.call.close(); call.answer(S.localStream, { sdpTransform: tuneSdp }); setupCall(call); });
-  peer.on('disconnected', () => { setTimeout(() => !peer.destroyed && peer.reconnect(), 2000); });
+  peer.on('open', () => { S.everOpen = true; connectToHost(); });
+  peer.on('call', answerCall);
   peer.on('error', e => {
     console.warn('peer error', e.type, e);
     if (e.type === 'peer-unavailable') {
-      setConn('bad', `Room ${S.code} not found — retrying (is your friend's page open?)`);
-      clearTimeout(S.retryT); S.retryT = setTimeout(connectToHost, 4000);
-    } else if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error') {
-      if (!S.conn) setConn('bad', 'Server unreachable — retrying…');
-    }
+      S.pendingConn = null;   // keeper() retries
+      if (!S.conn) setConn('bad', `Room ${S.code} not found — retrying (is your friend's page open?)`);
+    } else if (!S.conn && /network|server-error|socket-error|socket-closed/.test(e.type)) setConn('bad', 'Server unreachable — retrying…');
   });
 }
 function connectToHost() {
   if (S.conn && S.conn.open) return;
-  if (!S.peer || S.peer.destroyed || S.peer.disconnected) return;
+  if (!S.peer || S.peer.destroyed || S.peer.disconnected || !S.peer.open) return;
   setConn('wait', `Joining room ${S.code}…`);
-  setupConn(S.peer.connect(PREFIX + S.code, { reliable: true }));
+  const c = S.peer.connect(PREFIX + S.code, { reliable: true });
+  S.pendingConn = c; S.pendingAt = performance.now();
+  setupConn(c);
 }
 
-/* ---------------- data channel + call ---------------- */
+/* ---------------- data channel ---------------- */
 function setupConn(c) {
   c.on('open', () => {
-    const old = S.conn; S.conn = c;
+    const old = S.conn; S.conn = c; S.everConnected = true;
+    if (S.pendingConn === c) S.pendingConn = null;
     if (old && old !== c) { try { old.close(); } catch (e) {} }
+    S.lastRx = performance.now();
     send({ t: 'hello', name: S.name, file: S.file, cam: S.camOn });
-    if (!S.isHost) { // guest places the call
-      if (S.call) S.call.close();
-      setupCall(S.peer.call(c.peer, S.localStream, { sdpTransform: tuneSdp }));
-    }
-    startLoops();
+    if (!S.isHost) placeCall('connected');   // guest always places the call
+    startLoops(); refreshRemoteEmpty();
   });
-  c.on('data', onMsg);
+  c.on('data', d => { if (c !== S.conn) return; S.lastRx = performance.now(); onMsg(d); });
   c.on('close', () => onDrop(c));
   c.on('error', e => { console.warn('conn error', e); onDrop(c); });
 }
@@ -493,9 +491,75 @@ function onDrop(c) {
   S.conn = null; stopLoops();
   setConn('bad', `${S.remoteName} disconnected` + (S.isHost ? ' — waiting for them to rejoin' : ' — reconnecting…'));
   sysMsg(`${S.remoteName} disconnected`);
-  $('#remoteEmpty').classList.remove('hidden'); $('#remoteEmpty').textContent = 'Disconnected';
   movie.playbackRate = 1;
-  if (!S.isHost) { clearTimeout(S.retryT); S.retryT = setTimeout(connectToHost, 2000); }
+  refreshRemoteEmpty();
+}
+
+/* ---------------- video call (separate from the data channel) ---------------- */
+function answerCall(call) {
+  if (S.call && S.call !== call) { const old = S.call; S.call = null; try { old.close(); } catch (e) {} }
+  call.answer(S.localStream, { sdpTransform: tuneSdp });
+  setupCall(call);
+}
+function placeCall(why) {
+  if (S.isHost || !S.conn || !S.peer || !S.peer.open) return false;
+  console.info('placing call:', why);
+  if (S.call) { const old = S.call; S.call = null; try { old.close(); } catch (e) {} }
+  setupCall(S.peer.call(S.conn.peer, S.localStream, { sdpTransform: tuneSdp }));
+  return true;
+}
+function setupCall(call) {
+  S.call = call; S.callAt = S.lastMediaAt = performance.now(); S.mediaBytes = -1; S.gotStream = false;
+  call.on('stream', rs => {
+    if (S.call !== call) return;
+    const v = $('#remoteVideo'); v.srcObject = rs; v.volume = +$('#voiceVol').value; v.play().catch(() => {});
+    rs.getTracks().forEach(t => t.addEventListener('unmute', () => v.play().catch(() => {})));
+    S.gotStream = true; S.videoStalled = false; refreshRemoteEmpty();
+    capBitrate(call.peerConnection);
+  });
+  call.on('close', () => { if (S.call === call) { S.call = null; refreshRemoteEmpty(); } });
+  call.on('error', e => console.warn('call error', e));
+}
+// Watchdog: the call dies on its own after network trouble (while chat/sync survive),
+// so measure incoming media and place a fresh call when it stops flowing.
+async function checkCall(now) {
+  if (!S.conn || S.checkingCall) return;
+  const call = S.call, pc = call && call.peerConnection;
+  let flowing = false;
+  if (pc && !/failed|closed/.test(pc.connectionState)) {
+    S.checkingCall = true;
+    try {
+      let bytes = 0;
+      (await pc.getStats()).forEach(r => { if (r.type === 'inbound-rtp') bytes += r.bytesReceived || 0; });
+      if (bytes > S.mediaBytes) { if (S.mediaBytes >= 0) flowing = true; S.mediaBytes = bytes; }
+    } catch (e) {} finally { S.checkingCall = false; }
+    if (S.call !== call) return;
+  }
+  if (flowing) S.lastMediaAt = now;
+  const stalled = now - S.lastMediaAt > 8000;
+  if (S.videoStalled !== (stalled || !S.call)) { S.videoStalled = stalled || !S.call; refreshRemoteEmpty(); }
+  if (!stalled && S.call) return;
+  if (S.isHost) { // only the guest places calls; ask it to
+    if (now - (S.recallAt || 0) > 10000) { S.recallAt = now; send({ t: 'recall' }); }
+  } else if (now - (S.callAt || 0) > 10000) placeCall(S.call ? 'media stalled' : 'no call');
+}
+// Keeper: runs forever, heals the server link, the data channel and the call.
+function keeper() {
+  const now = performance.now(), p = S.peer;
+  if (!p) return;
+  if (p.destroyed) { S.isHost ? startHost() : startGuest(); return; }
+  if (p.disconnected && now - (S.reconAt || 0) > 4000) { S.reconAt = now; try { p.reconnect(); } catch (e) {} }
+  if (S.conn && now - S.lastRx > 9000) { const c = S.conn; console.warn('data channel silent — dropping'); onDrop(c); try { c.close(); } catch (e) {} }
+  if (!S.isHost && !S.conn && (!S.pendingConn || now - S.pendingAt > 12000)) connectToHost();
+  checkCall(now);
+}
+function refreshRemoteEmpty() {
+  let txt = null;
+  if (!S.conn) txt = S.everConnected ? 'Disconnected — reconnecting…' : 'Waiting for friend…';
+  else if (!S.remoteCam) txt = 'Camera off';
+  else if (!S.gotStream) txt = 'Connecting video…';
+  else if (S.videoStalled) txt = 'Reconnecting video…';
+  const el = $('#remoteEmpty'); el.textContent = txt || ''; el.classList.toggle('hidden', !txt);
 }
 // Raise Opus voice quality (default is ~32 kbps) and keep in-band FEC for lossy links.
 function tuneSdp(sdp) {
@@ -507,16 +571,6 @@ function tuneSdp(sdp) {
     p.push('maxaveragebitrate=' + VOICE_BITRATE, 'useinbandfec=1');
     return 'a=fmtp:' + pt + ' ' + p.join(';');
   });
-}
-function setupCall(call) {
-  S.call = call;
-  call.on('stream', rs => {
-    const v = $('#remoteVideo'); v.srcObject = rs; v.volume = +$('#voiceVol').value; v.play().catch(() => {});
-    $('#remoteEmpty').classList.add('hidden');
-    capBitrate(call.peerConnection);
-  });
-  call.on('close', () => { if (S.call === call) { $('#remoteEmpty').classList.remove('hidden'); } });
-  call.on('error', e => console.warn('call error', e));
 }
 async function capBitrate(pc) {
   if (!pc) return;
@@ -597,7 +651,7 @@ function onMsg(m) {
       setConn('ok', `Watching with ${S.remoteName}`);
       sysMsg(`${S.remoteName} joined`);
       toast(`<b>${esc(S.remoteName)}</b> joined 🎉`);
-      if (m.cam === false) { $('#remoteEmpty').textContent = 'Camera off'; }
+      S.remoteCam = m.cam !== false; refreshRemoteEmpty();
       onRemoteFile(m.file, { quiet: true });
       if (!S.isHost && S.file && filesMatch()) send({ t: 'reqstate' });
       break;
@@ -625,10 +679,8 @@ function onMsg(m) {
       break;
     }
     case 'chat': addMsg(S.remoteName, String(m.text || '').slice(0, 1000), false); break;
-    case 'cam':
-      $('#remoteEmpty').textContent = 'Camera off';
-      $('#remoteEmpty').classList.toggle('hidden', !!m.on);
-      break;
+    case 'cam': S.remoteCam = !!m.on; refreshRemoteEmpty(); break;
+    case 'recall': if (!S.isHost && performance.now() - (S.callAt || 0) > 5000) placeCall('friend asked'); break;
   }
 }
 
