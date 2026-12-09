@@ -271,6 +271,10 @@ if (!window.Peer) document.write('<script src="https://unpkg.com/peerjs@1.5.5/di
 
 // Optional: your own TURN servers, e.g. [{urls:'stun:stun.l.google.com:19302'},{urls:'turn:…',username:'…',credential:'…'}]
 const ICE = null;
+// Relay (TURN) credentials endpoint — used when a direct connection between the two of you is blocked.
+// Metered: 'https://<app>.metered.live/api/v1/turn/credentials?apiKey=<key>'. Leave '' for none.
+const TURN_URL = '';
+const STUN = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
 const PREFIX = 'saath-v1-';
 const CAM_BITRATE = 600_000;   // bps cap for outgoing webcam video
 const VOICE_BITRATE = 64000;   // Opus target for the voice
@@ -338,7 +342,16 @@ function genCode() {
   for (const x of r) c += A[x % A.length];
   return c;
 }
-function peerOpts() { const o = { debug: 1 }; if (ICE) o.config = { iceServers: ICE }; return o; }
+// PeerJS's built-in relay servers no longer exist, so always pass our own ICE list.
+function peerOpts() { return { debug: 1, config: { iceServers: S.ice || ICE || STUN } }; }
+async function loadIce() {
+  if (!TURN_URL) return;
+  try {
+    const r = await fetch(TURN_URL, { cache: 'no-store' });
+    const list = await r.json();
+    if (Array.isArray(list) && list.length) S.ice = [...STUN, ...list];
+  } catch (e) { console.warn('relay credentials unavailable', e); }
+}
 
 /* ---------------- lobby ---------------- */
 { const ua = navigator.userAgent;
@@ -370,7 +383,7 @@ async function enterStage(name, isHost, code) {
   $('#lobby').classList.add('hidden'); $('#stage').classList.remove('hidden');
   if (isHost) { $('#roomCode').textContent = code; $('#codeChip').classList.remove('hidden'); history.replaceState(null, '', '#' + code); }
   restoreUi();
-  await startMedia();
+  await Promise.all([startMedia(), loadIce()]);
   isHost ? startHost() : startGuest();
   setInterval(keeper, 2000);
 }
@@ -550,6 +563,8 @@ function keeper() {
   if (p.destroyed) { S.isHost ? startHost() : startGuest(); return; }
   if (p.disconnected && now - (S.reconAt || 0) > 4000) { S.reconAt = now; try { p.reconnect(); } catch (e) {} }
   if (S.conn && now - S.lastRx > 9000) { const c = S.conn; console.warn('data channel silent — dropping'); onDrop(c); try { c.close(); } catch (e) {} }
+  if (!S.isHost && !S.conn && S.pendingConn && now - S.pendingAt > 12000 && !S.ice)
+    setConn('bad', "Can't reach your friend directly — your networks need a relay server");
   if (!S.isHost && !S.conn && (!S.pendingConn || now - S.pendingAt > 12000)) connectToHost();
   checkCall(now);
 }
@@ -572,13 +587,21 @@ function tuneSdp(sdp) {
     return 'a=fmtp:' + pt + ' ' + p.join(';');
   });
 }
-async function capBitrate(pc) {
-  if (!pc) return;
+// Cap webcam bitrate. Senders only accept parameters once negotiation finished, so retry until it sticks.
+async function capBitrate(pc, tries = 0) {
+  if (!pc || pc.connectionState === 'closed' || tries > 10) return;
+  let ok = true;
   for (const s of pc.getSenders()) {
-    if (s.track && s.track.kind === 'video') {
-      try { const p = s.getParameters(); if (!p.encodings || !p.encodings.length) p.encodings = [{}]; p.encodings[0].maxBitrate = CAM_BITRATE; await s.setParameters(p); } catch (e) { console.warn('bitrate cap failed', e); }
-    }
+    if (!s.track || s.track.kind !== 'video') continue;
+    try {
+      const p = s.getParameters();
+      if (!p.encodings || !p.encodings.length) { ok = false; continue; }
+      if (p.encodings[0].maxBitrate === CAM_BITRATE) continue;
+      p.encodings[0].maxBitrate = CAM_BITRATE;
+      await s.setParameters(p);
+    } catch (e) { ok = false; }
   }
+  if (!ok) setTimeout(() => capBitrate(pc, tries + 1), 1500);
 }
 
 /* ---------------- loops: ping + heartbeat + resume points ---------------- */
